@@ -86,11 +86,11 @@ func readRequest(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 
-	if length < 0 || length > maxMessageSize {
+	if length > maxMessageSize {
 		return nil, fmt.Errorf("message of %d bytes is too large", length)
 	}
 
-	msgBytes := make([]byte, length)
+	msgBytes := make([]byte, int(length))
 	if _, err := io.ReadFull(r, msgBytes); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, fmt.Errorf("incomplete message read")
@@ -102,14 +102,14 @@ func readRequest(r io.Reader) ([]byte, error) {
 	return msgBytes, nil
 }
 
-func getMessageLength(msg []byte) (int, error) {
+func getMessageLength(msg []byte) (uint32, error) {
 	var length uint32
 	buf := bytes.NewBuffer(msg)
 	if err := binary.Read(buf, binary.LittleEndian, &length); err != nil {
 		return 0, err
 	}
 
-	return int(length), nil
+	return length, nil
 }
 
 func eofReturn(err error) error {

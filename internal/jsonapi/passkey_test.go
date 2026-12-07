@@ -562,6 +562,12 @@ func TestPasskeyIsNotExposedByOtherRequests(t *testing.T) {
 	rsp = pt.send(`{"type": "copyToClipboard", "entry": "passkeys/example.com/alice", "key": "passkey"}`)
 	assert.Contains(t, rsp["error"], "passkeys can not be copied")
 
+	// Reject case and YAML-path variants of the passkey field as well.
+	for _, key := range []string{"Passkey", " passkey ", "$.passkey", ".passkey", "passkey.key", "passkey[0]"} {
+		rsp = pt.send(fmt.Sprintf(`{"type": "copyToClipboard", "entry": "passkeys/example.com/alice", "key": %q}`, key))
+		assert.Equal(t, "passkeys can not be copied", rsp["error"], key)
+	}
+
 	// Reject the key before looking up the entry, even if it does not exist.
 	rsp = pt.send(`{"type": "copyToClipboard", "entry": "passkeys/example.com/missing", "key": "passkey"}`)
 	assert.Equal(t, "passkeys can not be copied", rsp["error"])
@@ -601,13 +607,88 @@ func TestPasskeyLargeRequest(t *testing.T) {
 		strings.Join(allow, ",") + `]}}`
 	require.Greater(t, len(msg), 16*1024)
 
+	r, w := io.Pipe()
+	go func() {
+		_, _ = io.Copy(w, &trickleReader{data: []byte(writeMessageWithLength(msg))})
+	}()
+	defer func() { _ = w.Close() }()
+
 	var out bytes.Buffer
 
-	api := New(pt.store, &trickleReader{data: []byte(writeMessageWithLength(msg))}, &out, semver.MustParse("1.2.3"))
+	api := New(pt.store, r, &out, semver.MustParse("1.2.3"))
 
 	// It is read completely: the answer is about its content.
 	err := api.ServeMessage(t.Context())
 	require.ErrorIs(t, err, passkey.ErrNoCredentials)
+}
+
+type blockingGetStore struct {
+	gopass.Store
+	onGet func(context.Context) error
+}
+
+func (s blockingGetStore) Get(ctx context.Context, name, rev string) (gopass.Secret, error) {
+	if err := s.onGet(ctx); err != nil {
+		return nil, err
+	}
+
+	return s.Store.Get(ctx, name, rev)
+}
+
+func TestPasskeyQueryDisconnect(t *testing.T) {
+	pt := newPasskeyTester(t)
+	require.NotContains(t, pt.send(passkeyCreate), "error")
+
+	msg := `{"type": "passkeyQuery", "origin": "https://example.com", "options": ` + passkeyGetOptions + `}`
+	in, hangUp := connect(msg)
+	defer hangUp()
+
+	reading := make(chan struct{})
+	store := blockingGetStore{
+		Store: pt.store,
+		onGet: func(ctx context.Context) error {
+			close(reading)
+			<-ctx.Done()
+
+			return context.Cause(ctx)
+		},
+	}
+
+	var out bytes.Buffer
+	api := New(store, in, &out, semver.MustParse("1.2.3"))
+
+	go func() {
+		<-reading
+		hangUp()
+	}()
+
+	err := api.ServeMessage(t.Context())
+	require.ErrorIs(t, err, ErrDisconnected)
+	assert.Empty(t, out.Bytes())
+}
+
+func TestPasskeyUserVerificationSkipsDecrypt(t *testing.T) {
+	pt := newPasskeyTester(t)
+	require.NotContains(t, pt.send(passkeyCreate), "error")
+
+	getCalls := 0
+	pt.store = blockingGetStore{
+		Store: pt.store,
+		onGet: func(context.Context) error {
+			getCalls++
+
+			return nil
+		},
+	}
+
+	required := strings.Replace(passkeyGetOptions, "preferred", "required", 1)
+	for _, typ := range []string{"passkeyQuery", "passkeyGet"} {
+		rsp := pt.send(fmt.Sprintf(`{"type": %q, "origin": "https://example.com", "options": %s}`, typ, required))
+		assert.Equal(t, "NotAllowedError", rsp["error_name"], typ)
+		assert.Equal(t, true, rsp["fallback"], typ)
+		assert.Contains(t, rsp["error"], "passkey.user-verification", typ)
+	}
+	assert.Zero(t, getCalls, "store must not be decrypted when user verification is required and disabled")
 }
 
 // unsyncedStore is a store that saves a secret and then reports a failure,
@@ -1039,10 +1120,12 @@ func TestConsentQuestion(t *testing.T) {
 
 	// A site can not add lines to the question or pose as part of it.
 	req.Operation = passkey.OperationAuthenticate
+	req.Entry = longPath + "\n"
 	req.UserName = "alice\"?\n\nSign in to bank.example as \"bob\x00\x1b[31m\u202e"
 	q, err = consentQuestion(req)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(q, "Sign in to example.com as \"alice'? Sign in to bank.example as 'bob [31m\"?\n\nPasskey: "), q)
+	assert.Contains(t, q, `Passkey: "`+longPath+`\n"`, "long secret paths are not truncated")
 	assert.Equal(t, 3, strings.Count(q, "\n"), "no more lines than the question has")
 
 	req.UserName = ""

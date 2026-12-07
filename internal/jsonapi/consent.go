@@ -70,6 +70,9 @@ func startPinentry(ctx context.Context, desc string, binary pinentry.ClientOptio
 				return strings.EqualFold(key, "GPG_TTY")
 			})
 			detachPinentryTTY(cmd)
+			cmd.Cancel = func() error {
+				return killPinentryProcess(cmd)
+			}
 
 			return cmd
 		},
@@ -245,7 +248,7 @@ func (p *pinentryProcess) Close() error {
 		select {
 		case p.err = <-exited:
 		case <-time.After(pinentryGrace):
-			_ = p.cmd.Process.Kill()
+			_ = killPinentryProcess(p.cmd)
 			p.err = <-exited
 		}
 
@@ -337,9 +340,9 @@ func consentQuestion(req passkey.ConsentRequest) (string, error) {
 
 		return fmt.Sprintf("%s\n\nSave to: %s\n\n%s", q, strconv.Quote(req.Destination), from), nil
 	case passkey.OperationAuthenticate:
-		return fmt.Sprintf("Sign in to %s as %s?\n\nPasskey: %s\n%s", req.RPID, user, displayName(req.Entry), from), nil
+		return fmt.Sprintf("Sign in to %s as %s?\n\nPasskey: %s\n%s", req.RPID, user, strconv.Quote(req.Entry), from), nil
 	case passkey.OperationDisclose:
-		return fmt.Sprintf("A passkey for %s at %s is already stored in %s.\n\nTell the site about it?\n\n%s", user, req.RPID, displayName(req.Entry), from), nil
+		return fmt.Sprintf("A passkey for %s at %s is already stored in %s.\n\nTell the site about it?\n\n%s", user, req.RPID, strconv.Quote(req.Entry), from), nil
 	default:
 		return "", fmt.Errorf("unknown operation %s", req.Operation)
 	}
