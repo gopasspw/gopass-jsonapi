@@ -88,6 +88,9 @@ test-win: $(GOPASS_OUTPUT)
 	@$(foreach pkg, $(PKGS),\
 		$(GO) test -test.short -run '(Test|Example)' $(pkg) || exit 1;)
 
+test-integration:
+	@echo ">> TEST INTEGRATION - No integration tests defined"
+
 crosscompile:
 	@echo -n ">> CROSSCOMPILE linux/amd64"
 	@GOOS=linux GOARCH=amd64 $(GO) build -o $(GOPASS_OUTPUT)-linux-amd64
