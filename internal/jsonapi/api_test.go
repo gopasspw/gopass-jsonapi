@@ -395,7 +395,7 @@ func readAndVerifyMessageLength(t *testing.T, rawMessage []byte) string {
 
 	length, err := getMessageLength(lenBytes)
 	require.NoError(t, err)
-	assert.Equal(t, len(rawMessage)-4, length)
+	assert.Equal(t, uint32(len(rawMessage)-4), length)
 
 	msgBytes := make([]byte, length)
 	_, err = input.Read(msgBytes)

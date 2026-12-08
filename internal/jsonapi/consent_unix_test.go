@@ -237,3 +237,43 @@ func TestPinentryDisconnect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, names)
 }
+
+// A pinentry wrapper script that spawns a child GUI process must not leave
+// that child running after the browser disconnects.
+func TestPinentryDisconnectKillsProcessGroup(t *testing.T) {
+	childPidFile := filepath.Join(t.TempDir(), "child.pid")
+	scriptedPinentry(t, `sleep 20 & echo $! > "`+childPidFile+`"; wait`)
+
+	in, hangUp := connect(passkeyCreate)
+	defer hangUp()
+
+	store := apimock.New()
+	api := New(store, in, &bytes.Buffer{}, semver.MustParse("1.2.3"))
+
+	done := make(chan error, 1)
+	go func() { done <- api.ServeMessage(t.Context()) }()
+
+	require.Eventually(t, func() bool {
+		buf, err := os.ReadFile(childPidFile)
+
+		return err == nil && strings.TrimSpace(string(buf)) != ""
+	}, 10*time.Second, 10*time.Millisecond)
+
+	hangUp()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrDisconnected)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the ceremony did not end when the browser hung up")
+	}
+
+	buf, err := os.ReadFile(childPidFile)
+	require.NoError(t, err)
+	childPid, err := strconv.Atoi(strings.TrimSpace(string(buf)))
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		return errors.Is(syscall.Kill(childPid, 0), syscall.ESRCH)
+	}, 5*time.Second, 20*time.Millisecond, "the wrapper child process is gone")
+}

@@ -230,6 +230,28 @@ func (api *API) respondPasskeyCreate(ctx context.Context, msgBytes []byte) error
 	}, api.Writer)
 }
 
+// checkUserVerification fails fast before decrypting secrets when the site
+// requires user verification that gopass will not report. Origin and basic
+// options are validated first so malformed or unauthorized requests still
+// fail with TypeError or SecurityError rather than fallback.
+func checkUserVerification(ctx context.Context, origin passkey.Origin, opts *passkey.RequestOptions) error {
+	if opts == nil || len(opts.Challenge) == 0 || origin.CrossOrigin {
+		return nil
+	}
+	if opts.UserVerification != "required" || passkey.UserVerificationEnabled(ctx) {
+		return nil
+	}
+	if _, err := passkey.ResolveRPID(origin.Origin, opts.RPID); err != nil {
+		return err
+	}
+
+	return &passkey.Error{
+		Name: passkey.NotAllowedError,
+		Err: fmt.Errorf("%w: the site requires user verification, which gopass only reports if passkey.user-verification is enabled",
+			passkey.ErrUnsuitable),
+	}
+}
+
 // respondPasskeyQuery lists the passkeys that can be used to answer an
 // authentication request, so that the user can pick one.
 func (api *API) respondPasskeyQuery(ctx context.Context, msgBytes []byte) error {
@@ -238,10 +260,17 @@ func (api *API) respondPasskeyQuery(ctx context.Context, msgBytes []byte) error 
 		return &passkey.Error{Name: passkey.TypeError, Err: fmt.Errorf("failed to unmarshal JSON message: %w", err)}
 	}
 
+	ctx, cancel := api.untilDisconnected(ctx)
+	defer cancel()
+
+	if err := checkUserVerification(ctx, message.origin(), message.Options); err != nil {
+		return ceremonyError(ctx, err)
+	}
+
 	// The request is checked in the same order as passkeyGet does, so that
 	// both fail the same way.
 	entries, err := api.authenticator(ctx).Candidates(ctx, message.origin(), message.Options)
-	if err != nil {
+	if err := ceremonyError(ctx, err); err != nil {
 		return err
 	}
 
@@ -282,6 +311,10 @@ func (api *API) respondPasskeyGet(ctx context.Context, msgBytes []byte) error {
 
 	ctx, cancel := api.untilDisconnected(ctx)
 	defer cancel()
+
+	if err := checkUserVerification(ctx, message.origin(), message.Options); err != nil {
+		return ceremonyError(ctx, err)
+	}
 
 	rsp, entry, err := api.authenticator(ctx).Authenticate(ctx, message.origin(), message.Options, message.CredentialID)
 	if err := ceremonyError(ctx, err); err != nil {

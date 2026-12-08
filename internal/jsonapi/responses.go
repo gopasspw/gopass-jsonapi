@@ -174,7 +174,7 @@ func (api *API) respondGetData(ctx context.Context, msgBytes []byte) error {
 		// The private key of a passkey never leaves the store. Passkeys are
 		// only used through the passkey requests, with the consent of the
 		// user.
-		if k == passkey.SecretKey {
+		if isPasskeyField(k) {
 			continue
 		}
 		v, ok := sec.Get(k)
@@ -286,7 +286,7 @@ func (api *API) respondCopyToClipboard(ctx context.Context, msgBytes []byte) err
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
 
-	if message.Key == passkey.SecretKey {
+	if isPasskeyField(message.Key) {
 		return fmt.Errorf("passkeys can not be copied")
 	}
 
@@ -316,4 +316,19 @@ func (api *API) respondCopyToClipboard(ctx context.Context, msgBytes []byte) err
 	return sendResponse(statusResponse{
 		Status: "ok",
 	}, api.Writer)
+}
+
+// isPasskeyField reports whether a key or YAML path addresses a passkey entry.
+func isPasskeyField(key string) bool {
+	k := strings.TrimSpace(key)
+	k = strings.TrimPrefix(k, "$")
+	k = strings.TrimPrefix(k, ".")
+	if head, _, found := strings.Cut(k, "."); found {
+		k = head
+	}
+	if head, _, found := strings.Cut(k, "["); found {
+		k = head
+	}
+
+	return strings.EqualFold(k, passkey.SecretKey)
 }

@@ -84,4 +84,12 @@ func TestReadRequest(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "too large")
 	assert.Nil(t, got)
+
+	// A length with the high bit set is reported as an unsigned byte count,
+	// never a negative integer.
+	got, err = readRequest(strings.NewReader("\xff\xff\xff\xff{}"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "4294967295")
+	assert.Contains(t, err.Error(), "too large")
+	assert.Nil(t, got)
 }
