@@ -105,7 +105,7 @@ func readRequest(r io.Reader) ([]byte, error) {
 func getMessageLength(msg []byte) (uint32, error) {
 	var length uint32
 	buf := bytes.NewBuffer(msg)
-	if err := binary.Read(buf, binary.LittleEndian, &length); err != nil {
+	if err := binary.Read(buf, binary.NativeEndian, &length); err != nil {
 		return 0, err
 	}
 
@@ -144,5 +144,5 @@ func sendResponse(msg any, w io.Writer) error {
 }
 
 func writeMessageLength(msg []byte, w io.Writer) error {
-	return binary.Write(w, binary.LittleEndian, uint32(len(msg)))
+	return binary.Write(w, binary.NativeEndian, uint32(len(msg)))
 }
