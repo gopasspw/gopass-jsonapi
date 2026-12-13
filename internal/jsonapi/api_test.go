@@ -305,7 +305,7 @@ func TestCopyToClipboard(t *testing.T) {
 
 func writeMessageWithLength(message string) string {
 	buffer := bytes.NewBuffer([]byte{})
-	_ = binary.Write(buffer, binary.LittleEndian, uint32(len(message)))
+	_ = binary.Write(buffer, binary.NativeEndian, uint32(len(message)))
 	_, _ = buffer.WriteString(message)
 
 	return buffer.String()
