@@ -1,6 +1,7 @@
 package jsonapi
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -8,6 +9,15 @@ import (
 	"github.com/gopasspw/gopass/pkg/gopass/apimock"
 	"github.com/stretchr/testify/require"
 )
+
+type scopedRefStore struct {
+	*apimock.MockAPI
+	sameScope func(a, b string) bool
+}
+
+func (s scopedRefStore) SameRecipientScope(_ context.Context, a, b string) bool {
+	return s.sameScope(a, b)
+}
 
 func TestGetUsername(t *testing.T) {
 	t.Parallel()
@@ -57,10 +67,9 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create a simple secret without reference
 		sec := newSec(t, "my-simple-password")
 
-		password, err := api.getPassword(ctx, sec)
+		password, err := api.getPassword(ctx, "simple", sec)
 		require.NoError(t, err)
 		require.Equal(t, "my-simple-password", password)
 	})
@@ -71,10 +80,9 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create a secret with yaml metadata but no reference
 		sec := newSec(t, "complex-password\n---\nlogin: username\nemail: user@example.com")
 
-		password, err := api.getPassword(ctx, sec)
+		password, err := api.getPassword(ctx, "complex", sec)
 		require.NoError(t, err)
 		require.Equal(t, "complex-password", password)
 	})
@@ -85,15 +93,13 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create the target secret that will be referenced
 		targetSec := newSec(t, "target-password")
 		err := store.Set(ctx, "target/secret", targetSec)
 		require.NoError(t, err)
 
-		// Create a secret that references the target
 		refSec := newSec(t, "gopass://target/secret")
 
-		password, err := api.getPassword(ctx, refSec)
+		password, err := api.getPassword(ctx, "source/secret", refSec)
 		require.NoError(t, err)
 		require.Equal(t, "target-password", password)
 	})
@@ -104,20 +110,17 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create the final target secret
 		finalSec := newSec(t, "final-password")
 		err := store.Set(ctx, "final/secret", finalSec)
 		require.NoError(t, err)
 
-		// Create intermediate reference
 		intermediateSec := newSec(t, "gopass://final/secret")
 		err = store.Set(ctx, "intermediate/secret", intermediateSec)
 		require.NoError(t, err)
 
-		// Create first level reference
 		firstSec := newSec(t, "gopass://intermediate/secret")
 
-		password, err := api.getPassword(ctx, firstSec)
+		password, err := api.getPassword(ctx, "first/secret", firstSec)
 		require.NoError(t, err)
 		require.Equal(t, "final-password", password)
 	})
@@ -128,7 +131,6 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create a chain of 5 references (should work as it's under the limit of 10)
 		finalSec := newSec(t, "deep-password")
 		err := store.Set(ctx, "level5", finalSec)
 		require.NoError(t, err)
@@ -139,10 +141,9 @@ func TestGetPassword(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		// Get password from the first level
 		firstSec := newSec(t, "gopass://level1")
 
-		password, err := api.getPassword(ctx, firstSec)
+		password, err := api.getPassword(ctx, "level0", firstSec)
 		require.NoError(t, err)
 		require.Equal(t, "deep-password", password)
 	})
@@ -153,7 +154,6 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create a chain of 11 references (exceeds the limit of 10)
 		finalSec := newSec(t, "too-deep-password")
 		err := store.Set(ctx, "level11", finalSec)
 		require.NoError(t, err)
@@ -164,12 +164,11 @@ func TestGetPassword(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		// Get password from the first level - should fail
 		firstSec := newSec(t, "gopass://level1")
 
-		password, err := api.getPassword(ctx, firstSec)
+		password, err := api.getPassword(ctx, "level0", firstSec)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "too depth")
+		require.Contains(t, err.Error(), "maximum recursion depth exceeded")
 		require.Empty(t, password)
 	})
 
@@ -179,7 +178,6 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create circular reference: secret1 -> secret2 -> secret1
 		sec1 := newSec(t, "gopass://circular/secret2")
 		err := store.Set(ctx, "circular/secret1", sec1)
 		require.NoError(t, err)
@@ -188,10 +186,9 @@ func TestGetPassword(t *testing.T) {
 		err = store.Set(ctx, "circular/secret2", sec2)
 		require.NoError(t, err)
 
-		// Should hit the depth limit
-		password, err := api.getPassword(ctx, sec1)
+		password, err := api.getPassword(ctx, "circular/secret1", sec1)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "too depth")
+		require.Contains(t, err.Error(), "circular reference")
 		require.Empty(t, password)
 	})
 
@@ -201,12 +198,55 @@ func TestGetPassword(t *testing.T) {
 		store := apimock.New()
 		api := &API{Store: store}
 
-		// Create a secret that references a non-existent target
 		refSec := newSec(t, "gopass://does/not/exist")
 
-		password, err := api.getPassword(ctx, refSec)
+		password, err := api.getPassword(ctx, "source", refSec)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "failed to get secret")
 		require.Empty(t, password)
+	})
+
+	t.Run("rejects invalid secret reference path", func(t *testing.T) {
+		t.Parallel()
+
+		store := apimock.New()
+		api := &API{Store: store}
+
+		for _, ref := range []string{"../outside", ".git/config", "team/.gpg-id", ""} {
+			refSec := newSec(t, "gopass://"+ref)
+			password, err := api.getPassword(ctx, "source", refSec)
+			require.Error(t, err, "ref=%q", ref)
+			require.Contains(t, err.Error(), "invalid secret reference")
+			require.Empty(t, password)
+		}
+	})
+
+	t.Run("enforces same recipient scope across mounts", func(t *testing.T) {
+		t.Parallel()
+
+		mock := apimock.New()
+		require.NoError(t, mock.Set(ctx, "personal/bank/alice", newSec(t, "top-secret-password")))
+		require.NoError(t, mock.Set(ctx, "team/shared/other", newSec(t, "team-password")))
+
+		store := scopedRefStore{
+			MockAPI: mock,
+			sameScope: func(a, b string) bool {
+				return (a == "team/shared/entry" && b == "team/shared/other")
+			},
+		}
+		api := &API{Store: store}
+
+		// Cross-scope reference from shared mount to personal store is refused.
+		crossRef := newSec(t, "gopass://personal/bank/alice")
+		password, err := api.getPassword(ctx, "team/shared/entry", crossRef)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "different recipient scopes")
+		require.Empty(t, password)
+
+		// Same-scope reference succeeds.
+		sameRef := newSec(t, "gopass://team/shared/other")
+		password, err = api.getPassword(ctx, "team/shared/entry", sameRef)
+		require.NoError(t, err)
+		require.Equal(t, "team-password", password)
 	})
 }

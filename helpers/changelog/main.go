@@ -12,7 +12,9 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	defer fh.Close()
+	defer func() {
+		_ = fh.Close()
+	}()
 
 	s := bufio.NewScanner(fh)
 	var in bool
@@ -26,5 +28,9 @@ func main() {
 		}
 
 		fmt.Println(line)
+	}
+
+	if err := s.Err(); err != nil {
+		panic(err)
 	}
 }

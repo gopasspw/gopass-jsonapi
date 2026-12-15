@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 # goreleaser.yml
 # Release automation
 #
@@ -8,7 +9,6 @@ version: 2
 before:
   hooks:
     - make clean
-    - make completion
     - go mod download
 
 builds:
@@ -17,20 +17,40 @@ builds:
     flags:
       - -trimpath
       - -tags=netgo
+      - -buildmode=pie
     env:
       - CGO_ENABLED=0
     asmflags:
-      - all=-trimpath={{.Env.GOPATH}}
+      - all=-trimpath={{.Env.HOME}}
     gcflags:
-      - all=-trimpath={{.Env.GOPATH}}
-    ldflags: |
-      -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -extldflags '-static'
+      - all=-trimpath={{.Env.HOME}}
+    ldflags:
+      - -s -w -X main.version={{.Version}}
     goos:
       - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: '{{ .CommitTimestamp }}'
+  - id: gopass-jsonapi-nopie
+    binary: gopass-jsonapi
+    flags:
+      - -trimpath
+      - -tags=netgo
+    env:
+      - CGO_ENABLED=0
+    asmflags:
+      - all=-trimpath={{.Env.HOME}}
+    gcflags:
+      - all=-trimpath={{.Env.HOME}}
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
       - freebsd
       - linux
       - openbsd
-      - windows
     goarch:
       - amd64
       - arm
@@ -38,7 +58,13 @@ builds:
     goarm:
       - 6
       - 7
+    ignore:
+      - goos: linux
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
     mod_timestamp: '{{ .CommitTimestamp }}'
+
 archives:
   - id: gopass-jsonapi
     name_template: "{{.Binary}}-{{.Version}}-{{.Os}}-{{.Arch}}{{ if .Arm }}v{{.Arm }}{{ end }}"
@@ -69,7 +95,7 @@ nfpms:
       Pass implementation in Go that can be used as a drop in replacement.
        .
       Every secret lives inside of a gpg (or: age) encrypted textfile. These secrets
-      can be organized into meaninful hierachies and are by default versioned using
+      can be organized into meaningful hierarchies and are by default versioned using
       git.
        .
       This package contains the JSON API for the gopassbridge browser extension.
@@ -82,18 +108,63 @@ nfpms:
       - gnupg2
     recommends:
       - rng-tools
+
 source:
   enabled: true
   name_template: "{{.ProjectName}}-{{.Version}}"
-  
+
 checksum:
   name_template: "{{.ProjectName}}_{{.Version}}_SHA256SUMS"
 
 milestones:
-  -
-    repo:
+  - repo:
       owner: gopasspw
       name: gopass-jsonapi
     close: true
     fail_on_error: false
     name_template: "{{ .Major }}.{{ .Minor }}.{{ .Patch }}"
+
+signs:
+  - id: gopass-jsonapi-gpg
+    cmd: sh
+    artifacts: checksum
+    env:
+      - "ARTIFACT=${artifact}"
+      - "SIGNATURE=${signature}"
+    args:
+      - -ec
+      - |
+        if [ -n "${GPG_FINGERPRINT}" ]; then
+          exec gpg --batch -u "${GPG_FINGERPRINT}" --armor --output "${SIGNATURE}" --detach-sign "${ARTIFACT}"
+        fi
+
+        if [ "${GITHUB_ACTIONS}" = "true" ]; then
+          echo "error: GPG_FINGERPRINT is empty in GitHub Actions; refusing to publish unsigned release" >&2
+          exit 1
+        fi
+
+        echo "skipping GPG signing; set GPG_FINGERPRINT to sign locally" >&2
+  - id: gopass-jsonapi-cosign
+    cmd: sh
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    env:
+      - "ARTIFACT=${artifact}"
+      - "SIGNATURE=${signature}"
+    args:
+      - -ec
+      - |
+        if [ "${GITHUB_ACTIONS}" = "true" ]; then
+          exec cosign sign-blob --bundle="${SIGNATURE}" "${ARTIFACT}" --yes
+        fi
+
+        if [ -n "${COSIGN_KEY}" ]; then
+          exec cosign sign-blob --key "${COSIGN_KEY}" --bundle="${SIGNATURE}" "${ARTIFACT}" --yes
+        fi
+
+        echo "skipping cosign signing outside GitHub Actions; set COSIGN_KEY to sign locally" >&2
+
+sboms:
+  - artifacts: archive
+  - id: source
+    artifacts: source

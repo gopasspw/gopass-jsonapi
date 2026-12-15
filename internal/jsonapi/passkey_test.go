@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/blang/semver"
+	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/apimock"
 	"github.com/gopasspw/gopass/pkg/passkey"
@@ -1135,4 +1135,36 @@ func TestConsentQuestion(t *testing.T) {
 
 	assert.Equal(t, `""`, displayName(" \n\t "))
 	assert.Equal(t, `"`+strings.Repeat("ä", 64)+`…"`, displayName(strings.Repeat("ä", 100)))
+
+	// Direct callers cannot inject control, NUL, newline, or bidi characters via RPID/Origin/TopOrigin.
+	q, err = consentQuestion(passkey.ConsentRequest{
+		Operation: passkey.OperationAuthenticate,
+		RPID:      "example.com\nFake",
+		Origin:    "https://example.com\x00\x1b[31m\u202e",
+		TopOrigin: "https://top.example\r\ninjected",
+		UserName:  "alice",
+		Entry:     "passkeys/example.com/alice",
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, q, "\x00")
+	assert.NotContains(t, q, "\x1b")
+	assert.NotContains(t, q, "\u202e")
+	assert.Equal(t, 3, strings.Count(q, "\n"), "RPID/Origin/TopOrigin must not add lines")
+}
+
+func TestPasskeyOversizedOriginAndRPIDRejected(t *testing.T) {
+	pt := newPasskeyTester(t)
+
+	longOrigin := "https://" + strings.Repeat("a", maxOriginLength) + ".example.com"
+	longRPID := strings.Repeat("a", maxRPIDLength+1)
+
+	for _, msg := range []string{
+		fmt.Sprintf(`{"type":"passkeyQuery","origin":%q,"options":{"challenge":"c2lnbiBpbg","rpId":"example.com"}}`, longOrigin),
+		fmt.Sprintf(`{"type":"passkeyGet","origin":"https://example.com","options":{"challenge":"c2lnbiBpbg","rpId":%q}}`, longRPID),
+		fmt.Sprintf(`{"type":"passkeyCreate","origin":%q,"options":{"rp":{"id":"example.com"},"user":{"id":"aWQ","name":"alice"},"challenge":"Yw"}}`, longOrigin),
+	} {
+		rsp := pt.send(msg)
+		assert.Equal(t, "SecurityError", rsp["error_name"], msg)
+		assert.Equal(t, false, rsp["fallback"], msg)
+	}
 }

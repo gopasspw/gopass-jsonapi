@@ -28,6 +28,7 @@ linters:
     - gomoddirectives
     - gomodguard_v2
     - goprintffuncname
+    - gosec
     - gosmopolitan
     - grouper
     - importas
@@ -71,6 +72,11 @@ linters:
       statements: 100
     gocyclo:
       min-complexity: 22
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G204 # subprocess execution is required for pinentry and gpgconf
+        - G304 # dynamic paths are required for user-selected manifest/wrapper install
     staticcheck:
       checks:
         - all
@@ -85,6 +91,9 @@ linters:
       - linters:
           - govet
         path: (.+)_fuzz\.go
+      - linters:
+          - gosec
+        path: (.+)_test\.go
     paths:
       - helpers/
       - third_party$

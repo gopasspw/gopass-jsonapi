@@ -207,12 +207,33 @@ func ceremonyError(ctx context.Context, err error) error {
 	return err
 }
 
+func errUserVerificationRequired() error {
+	return &passkey.Error{
+		Name: passkey.NotAllowedError,
+		Err: fmt.Errorf("%w: the site requires user verification, which gopass only reports if passkey.user-verification is enabled",
+			passkey.ErrUnsuitable),
+	}
+}
+
 // respondPasskeyCreate performs a registration ceremony: it creates and
 // stores a new passkey.
 func (api *API) respondPasskeyCreate(ctx context.Context, msgBytes []byte) error {
 	var message passkeyCreateMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
 		return &passkey.Error{Name: passkey.TypeError, Err: fmt.Errorf("failed to unmarshal JSON message: %w", err)}
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
+	var rpID string
+	if message.Options != nil && message.Options.RP.ID != nil {
+		rpID = *message.Options.RP.ID
+	}
+
+	if err := validatePasskeyOriginBounds(message.origin(), rpID); err != nil {
+		return err
 	}
 
 	ctx, cancel := api.untilDisconnected(ctx)
@@ -238,18 +259,16 @@ func checkUserVerification(ctx context.Context, origin passkey.Origin, opts *pas
 	if opts == nil || len(opts.Challenge) == 0 || origin.CrossOrigin {
 		return nil
 	}
+
 	if opts.UserVerification != "required" || passkey.UserVerificationEnabled(ctx) {
 		return nil
 	}
+
 	if _, err := passkey.ResolveRPID(origin.Origin, opts.RPID); err != nil {
 		return err
 	}
 
-	return &passkey.Error{
-		Name: passkey.NotAllowedError,
-		Err: fmt.Errorf("%w: the site requires user verification, which gopass only reports if passkey.user-verification is enabled",
-			passkey.ErrUnsuitable),
-	}
+	return errUserVerificationRequired()
 }
 
 // respondPasskeyQuery lists the passkeys that can be used to answer an
@@ -258,6 +277,19 @@ func (api *API) respondPasskeyQuery(ctx context.Context, msgBytes []byte) error 
 	var message passkeyQueryMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
 		return &passkey.Error{Name: passkey.TypeError, Err: fmt.Errorf("failed to unmarshal JSON message: %w", err)}
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
+	var rpID string
+	if message.Options != nil && message.Options.RPID != nil {
+		rpID = *message.Options.RPID
+	}
+
+	if err := validatePasskeyOriginBounds(message.origin(), rpID); err != nil {
+		return err
 	}
 
 	ctx, cancel := api.untilDisconnected(ctx)
@@ -279,11 +311,7 @@ func (api *API) respondPasskeyQuery(ctx context.Context, msgBytes []byte) error 
 	// passkey.ConsentByConfirmation (see authenticator): the user is asked
 	// to confirm, which is not a verification.
 	if message.Options.UserVerification == "required" && !passkey.UserVerificationEnabled(ctx) {
-		return &passkey.Error{
-			Name: passkey.NotAllowedError,
-			Err: fmt.Errorf("%w: the site requires user verification, which gopass only reports if passkey.user-verification is enabled",
-				passkey.ErrUnsuitable),
-		}
+		return errUserVerificationRequired()
 	}
 
 	candidates := make([]passkeyCandidate, 0, len(entries))
@@ -307,6 +335,19 @@ func (api *API) respondPasskeyGet(ctx context.Context, msgBytes []byte) error {
 	var message passkeyGetMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
 		return &passkey.Error{Name: passkey.TypeError, Err: fmt.Errorf("failed to unmarshal JSON message: %w", err)}
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
+	var rpID string
+	if message.Options != nil && message.Options.RPID != nil {
+		rpID = *message.Options.RPID
+	}
+
+	if err := validatePasskeyOriginBounds(message.origin(), rpID); err != nil {
+		return err
 	}
 
 	ctx, cancel := api.untilDisconnected(ctx)

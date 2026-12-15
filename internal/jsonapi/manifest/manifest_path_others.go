@@ -1,5 +1,4 @@
-//go:build !linux && !darwin && !freebsd
-// +build !linux,!darwin,!freebsd
+//go:build !windows && !linux && !darwin && !freebsd
 
 package manifest
 

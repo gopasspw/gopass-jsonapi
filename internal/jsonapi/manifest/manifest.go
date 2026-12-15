@@ -21,25 +21,11 @@ var (
 	}
 )
 
-func renaderManifestContent(browser, wrapperPath string) ([]byte, error) {
+func renderManifestContent(browser, wrapperPath string) ([]byte, error) {
 	switch browser {
-	case "floorp":
-		fallthrough
-	case "firefox":
+	case "firefox", "floorp":
 		return newFirefoxManifest(wrapperPath).Format()
-	case "chrome":
-		fallthrough
-	case "brave":
-		fallthrough
-	case "vivaldi":
-		fallthrough
-	case "iridium":
-		fallthrough
-	case "slimjet":
-		fallthrough
-	case "chromium":
-		return newChromeManifest(wrapperPath).Format()
-	case "ungoogled-chromium":
+	case "arc", "brave", "chrome", "chromium", "iridium", "slimjet", "ungoogled-chromium", "vivaldi":
 		return newChromeManifest(wrapperPath).Format()
 	default:
 		return nil, fmt.Errorf("no manifest template for browser %s", browser)

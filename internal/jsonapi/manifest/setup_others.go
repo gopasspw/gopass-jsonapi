@@ -1,14 +1,13 @@
 //go:build !windows
-// +build !windows
 
 package manifest
 
 import (
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/gopasspw/gopass/pkg/appdir"
-	"golang.org/x/exp/maps"
 )
 
 // WrapperName is the name of the gopass wrapper.
@@ -23,10 +22,7 @@ func ValidBrowser(name string) bool {
 
 // ValidBrowsers are all browsers for which the manifest can be currently installed.
 func ValidBrowsers() []string {
-	keys := maps.Keys(manifestPaths.local)
-	sort.Strings(keys)
-
-	return keys
+	return slices.Sorted(maps.Keys(manifestPaths.local))
 }
 
 // Path returns the manifest file path.
@@ -40,10 +36,7 @@ func Path(browser, libpath string, globalInstall bool) (string, error) {
 }
 
 func expandHomedir(dir string) string {
-	if len(dir) < 1 {
-		return dir
-	}
-	if dir[0] != '~' {
+	if len(dir) < 1 || dir[0] != '~' {
 		return dir
 	}
 

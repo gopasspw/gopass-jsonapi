@@ -22,7 +22,7 @@ The binary for v1.10 and v1.11 can be downloaded and unpacked from
 You need to manually download the `gopass-jsonapi` binary from [GitHub Releases](https://github.com/gopasspw/gopass-jsonapi/releases),
 until it is available in popular package managers.
 
-Alternatively you can compile it yourself if you have Go 1.14 (or greater) installed:
+Alternatively you can compile it yourself if you have Go 1.26 (or greater) installed:
 
 ```bash
 git clone https://github.com/gopasspw/gopass-jsonapi.git
@@ -64,8 +64,8 @@ a [native messaging manifest](https://developer.mozilla.org/en-US/Add-ons/WebExt
 
 `gopass-jsonapi` can also create passkeys, keep them in the password store and sign in with them. A browser plugin needs to forward the WebAuthn requests of web pages for this. See the [API documentation](./docs/api.md#passkeys) and the documentation of the [`gopass passkey` command](https://github.com/gopasspw/gopass/blob/master/docs/commands/passkey.md).
 
-This native extension and the gopassbrigde plugin currently only support the *Connectionless messaging* with [`runtime.sendNativeMessage`](https://github.com/gopasspw/gopassbridge/blob/master/web-extension/generic.js#L54), i.e.
-the `gopass-jsonapi` will be started for every single message from the brower plugin.
+This native extension and the gopassbridge plugin support *Connectionless messaging* with [`runtime.sendNativeMessage`](https://github.com/gopasspw/gopassbridge/blob/master/web-extension/generic.js#L54) (and `runtime.connectNative` for cancellable passkey ceremonies), i.e.
+`gopass-jsonapi` is started for every single message from the browser plugin.
 
 You need to run `gopass-jsonapi configure` to configure your browser for `gopass-jsonapi`.
 
@@ -82,7 +82,7 @@ gopass-jsonapi configure --browser chrome --path /home/user/.local/
 
 ## How user name is determined
 
-The user name/login is determined from `login`, `username` and `user` yaml attributes (after the --- separator) like this:
+The user name/login is determined from `login`, `username`, `user`, and `email` attributes (in that order) like this:
 
 ```yaml
 <your password>
@@ -94,8 +94,20 @@ As fallback, the last part of the path is used, e.g. `theuser1` for `Internet/gi
 
 ## Supported Browsers
 
-### Linux / macOS
+### Linux
 
+- Firefox
+- Floorp
+- Chrome
+- Chromium
+- Brave
+- Vivaldi
+- Iridium
+- Slimjet
+
+### macOS
+
+- Arc
 - Firefox
 - Chrome
 - Chromium

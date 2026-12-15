@@ -12,9 +12,9 @@ import (
 
 func TestRender(t *testing.T) {
 	idf := isDirFn
-	defer func() {
+	t.Cleanup(func() {
 		isDirFn = idf
-	}()
+	})
 
 	isDirFn = func(_ string) bool {
 		return false
@@ -37,6 +37,22 @@ func TestRender(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, wrapperGolden, string(w))
 	assert.Equal(t, manifestGolden, string(m))
+
+	// Arc uses Chromium native messaging manifests.
+	_, arcMF, err := Render("arc", binDir, "gopass-jsonapi", false)
+	require.NoError(t, err)
+	assert.Equal(t, manifestGolden, string(arcMF))
+
+	// Firefox and Floorp use allowed_extensions manifests.
+	for _, b := range []string{"firefox", "floorp"} {
+		_, ffMF, err := Render(b, binDir, "gopass-jsonapi", false)
+		require.NoError(t, err, b)
+		assert.Contains(t, string(ffMF), `"allowed_extensions"`, b)
+		assert.Contains(t, string(ffMF), `{eec37db0-22ad-4bf1-9068-5ae08df8c7e9}`, b)
+	}
+
+	_, _, err = Render("unknown-browser", binDir, "gopass-jsonapi", false)
+	require.Error(t, err)
 }
 
 func TestValidBrowser(t *testing.T) {
@@ -60,8 +76,8 @@ func TestValidBrowsers(t *testing.T) {
 	case "linux": // Linux
 		validBrowsers = []string{"brave", "chrome", "chromium", "firefox", "floorp", "iridium", "slimjet", "vivaldi"}
 	case "freebsd": // FreeBSD
-		validBrowsers = []string{"chrome", "chromium", "ungoogled-chromium", "firefox", "iridium"}
-	default: // Fallback, not suppoerted OS
+		validBrowsers = []string{"chrome", "chromium", "firefox", "iridium", "ungoogled-chromium"}
+	default: // Fallback, unsupported OS
 		t.Fatalf("Unsupported OS: %s", runtime.GOOS)
 	}
 

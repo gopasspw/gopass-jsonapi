@@ -1,5 +1,4 @@
 //go:build !windows
-// +build !windows
 
 package main
 
@@ -8,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/fatih/color"
 	"github.com/gopasspw/gopass-jsonapi/internal/jsonapi/manifest"
@@ -15,6 +15,14 @@ import (
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
 )
+
+func (s *jsonapiCLI) getLibPath(ctx context.Context, c *cli.Command, browser string, global bool) (string, error) {
+	if !c.IsSet("libpath") && runtime.GOOS == "linux" && (browser == "firefox" || browser == "floorp") && global {
+		return termio.AskForString(ctx, color.BlueString("What is your lib path?"), "/usr/lib")
+	}
+
+	return c.String("libpath"), nil
+}
 
 // setup sets up manifest for gopass as native messaging host.
 func (s *jsonapiCLI) setup(ctx context.Context, c *cli.Command) error {
@@ -62,23 +70,30 @@ func (s *jsonapiCLI) setup(ctx context.Context, c *cli.Command) error {
 	}
 
 	if os.Getenv("GNUPGHOME") != "" {
-		fmt.Printf("You seem to have GNUPGHOME set. If you intend to use the path in GNUPGHOME, you need to manually add:\n" +
-			"\n  export GNUPGHOME=/path/to/gpg-home\n\n to the wrapper script")
+		fmt.Println("You seem to have GNUPGHOME set. If you intend to use the path in GNUPGHOME, you need to manually add:\n" +
+			"\n  export GNUPGHOME=/path/to/gpg-home\n\nto the wrapper script.")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(wrapperPath), 0o755); err != nil {
-		return fmt.Errorf("failed to create wrapper path: %w", err)
+	return installWrapperAndManifest(wrapperPath, manifestPath, wrap, mf, globalInstall)
+}
+
+func installWrapperAndManifest(wrapperPath, manifestPath string, wrap, mf []byte, globalInstall bool) error {
+	dirPerm := os.FileMode(0o700)
+	wrapperPerm := os.FileMode(0o700)
+	manifestPerm := os.FileMode(0o600)
+	if globalInstall {
+		// Global system-wide manifests and wrapper scripts must be readable
+		// and executable by all local users' browsers.
+		dirPerm = 0o755
+		wrapperPerm = 0o755
+		manifestPerm = 0o644
 	}
 
-	if err := os.WriteFile(wrapperPath, wrap, 0o755); err != nil {
+	if err := writeFileAtomic(wrapperPath, wrap, dirPerm, wrapperPerm); err != nil {
 		return fmt.Errorf("failed to write wrapper script: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
-		return fmt.Errorf("failed to create manifest path: %w", err)
-	}
-
-	if err := os.WriteFile(manifestPath, mf, 0o644); err != nil {
+	if err := writeFileAtomic(manifestPath, mf, dirPerm, manifestPerm); err != nil {
 		return fmt.Errorf("failed to write manifest file: %w", err)
 	}
 

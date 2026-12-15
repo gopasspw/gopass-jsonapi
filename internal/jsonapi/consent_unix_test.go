@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/blang/semver"
+	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/pkg/gopass/apimock"
 	"github.com/gopasspw/gopass/pkg/passkey"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +34,8 @@ func scriptedPinentry(t *testing.T, answer string) string {
 
 	script := `#!/bin/sh
 test -z "${GPG_TTY+x}" || exit 1
+test -z "${GOPASS_AGE_PASSWORD+x}" || exit 1
+test -z "${GOPASS_UNCLIP_CHECKSUM+x}" || exit 1
 echo "OK Pleased to meet you"
 while read -r line; do
 	echo "$line" >> "` + log + `"
@@ -52,6 +54,8 @@ done
 	t.Setenv("HOME", home)
 	t.Setenv("GOPASS_HOMEDIR", home)
 	t.Setenv("GPG_TTY", "/dev/pts/123")
+	t.Setenv("GOPASS_AGE_PASSWORD", "super-secret-age-passphrase")
+	t.Setenv("GOPASS_UNCLIP_CHECKSUM", "super-secret-checksum")
 
 	return log
 }
@@ -178,7 +182,8 @@ func TestPinentryFromGPGConf(t *testing.T) {
 				conf += fmt.Sprintf("test \"$1\" = --list-components || exit 1\nprintf '%%s\\n' 'gpg:OpenPGP:/usr/bin/gpg' 'pinentry:Passphrase Entry:%s'\n",
 					strings.ReplaceAll(program, ":", "%3A"))
 			} else {
-				conf += fmt.Sprintf("test \"$1\" = --list-dirs && test \"$2\" = libexecdir || exit 1\nprintf '%%s\\n' '%s'\n", libexec)
+				conf += fmt.Sprintf("test \"$1\" = --list-dirs && test \"$2\" = libexecdir || exit 1\nprintf '%%s\\n' '%s'\n",
+					strings.ReplaceAll(libexec, " ", "%20"))
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "gpgconf"), []byte(conf), 0o700)) //nolint:gosec
 

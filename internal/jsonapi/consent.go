@@ -31,6 +31,8 @@ const (
 	// assuanTimeout is the error code of a pinentry that gave up waiting
 	// for an answer.
 	assuanTimeout = 83886142
+	// pinentryGrace is the time a pinentry is given to quit before it is killed.
+	pinentryGrace = 2 * time.Second
 )
 
 // confirmer is the part of a pinentry client that is used to ask a question.
@@ -57,25 +59,34 @@ var newPinentry = func(ctx context.Context, desc string) (confirmer, error) {
 	return nil, err
 }
 
+// cleanSubprocessEnv strips terminal and sensitive gopass environment variables
+// before invoking external pinentry or gpgconf helpers.
+func cleanSubprocessEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(v string) bool {
+		key, _, _ := strings.Cut(v, "=")
+
+		return strings.EqualFold(key, "GPG_TTY") ||
+			strings.EqualFold(key, "GOPASS_AGE_PASSWORD") ||
+			strings.EqualFold(key, "GOPASS_UNCLIP_CHECKSUM")
+	})
+}
+
 func startPinentry(ctx context.Context, desc string, binary pinentry.ClientOption) (confirmer, error) {
 	proc := &pinentryProcess{
 		done: ctx.Done(),
-		command: func(name string, args []string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, name, args...)
-			// Do not let a terminal pinentry use the browser's inherited
-			// GPG_TTY or pick up its controlling terminal.
-			cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool {
-				key, _, _ := strings.Cut(v, "=")
+	}
+	proc.command = func(name string, args []string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, name, args...)
+		// Do not let a terminal pinentry use the browser's inherited
+		// GPG_TTY or pick up its controlling terminal, and avoid leaking
+		// sensitive gopass environment variables to pinentry wrappers.
+		cmd.Env = cleanSubprocessEnv(cmd.Environ())
+		detachPinentryTTY(cmd)
+		cmd.Cancel = func() error {
+			return proc.killCmd(cmd)
+		}
 
-				return strings.EqualFold(key, "GPG_TTY")
-			})
-			detachPinentryTTY(cmd)
-			cmd.Cancel = func() error {
-				return killPinentryProcess(cmd)
-			}
-
-			return cmd
-		},
+		return cmd
 	}
 
 	client, err := pinentry.NewClient(
@@ -101,6 +112,7 @@ func gpgconfPinentry(ctx context.Context) string {
 
 	read := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "gpgconf", args...)
+		cmd.Env = cleanSubprocessEnv(cmd.Environ())
 		cmd.WaitDelay = pinentryGrace
 
 		return cmd.Output()
@@ -127,9 +139,12 @@ func gpgconfPinentry(ctx context.Context) string {
 
 	// Older versions do not list pinentry as a component.
 	out, err = read("--list-dirs", "libexecdir")
-	if dir := strings.TrimSpace(string(out)); err == nil && filepath.IsAbs(dir) {
-		if bin, err := exec.LookPath(filepath.Join(dir, "pinentry")); err == nil {
-			return bin
+	if err == nil {
+		// gpgconf also percent-escapes directory output (e.g. Windows drive colons).
+		if dir, uerr := url.PathUnescape(strings.TrimSpace(string(out))); uerr == nil && filepath.IsAbs(dir) {
+			if bin, err := exec.LookPath(filepath.Join(dir, "pinentry")); err == nil {
+				return bin
+			}
 		}
 	}
 
@@ -153,9 +168,6 @@ func (d *pinentryDialog) Close() error {
 	return d.proc.Close()
 }
 
-// pinentryGrace is the time a pinentry is given to quit before it is killed.
-const pinentryGrace = 2 * time.Second
-
 // pinentryProcess runs a pinentry that is bound to a context. When the
 // context is done the process is killed and the pipes to it are closed,
 // which ends whatever is waiting for the pinentry.
@@ -171,8 +183,12 @@ type pinentryProcess struct {
 	lines  *bufio.Reader
 
 	closing chan struct{}
+	watcher chan struct{}
 	close   sync.Once
 	err     error
+
+	killMu sync.Mutex
+	reaped bool
 }
 
 // Start implements pinentry.Process.
@@ -202,13 +218,20 @@ func (p *pinentryProcess) Start(name string, args []string) error {
 		return err //nolint:wrapcheck
 	}
 
-	p.cmd, p.stdin, p.stdout = cmd, stdin, stdout
+	p.killMu.Lock()
+	p.cmd = cmd
+	p.killMu.Unlock()
+
+	p.stdin, p.stdout = stdin, stdout
 	p.lines = bufio.NewReader(stdout)
 	p.closing = make(chan struct{})
+	p.watcher = make(chan struct{})
 
 	// Killing the process does not end a read from its output if something
 	// else still has the pipe open. Closing this end of it does.
 	go func() {
+		defer close(p.watcher)
+
 		select {
 		case <-p.done:
 			_ = stdout.Close()
@@ -218,6 +241,25 @@ func (p *pinentryProcess) Start(name string, args []string) error {
 	}()
 
 	return nil
+}
+
+func (p *pinentryProcess) killCmd(cmd *exec.Cmd) error {
+	p.killMu.Lock()
+	defer p.killMu.Unlock()
+
+	if p.reaped || cmd == nil {
+		return os.ErrProcessDone
+	}
+
+	return killPinentryProcess(cmd)
+}
+
+func (p *pinentryProcess) kill() error {
+	p.killMu.Lock()
+	cmd := p.cmd
+	p.killMu.Unlock()
+
+	return p.killCmd(cmd)
 }
 
 // ReadLine implements pinentry.Process.
@@ -235,20 +277,33 @@ func (p *pinentryProcess) Write(data []byte) (int, error) {
 // killed.
 func (p *pinentryProcess) Close() error {
 	p.close.Do(func() {
-		if p.cmd == nil {
+		p.killMu.Lock()
+		cmd := p.cmd
+		p.killMu.Unlock()
+		if cmd == nil {
 			return
 		}
 
 		close(p.closing)
+		<-p.watcher
 		_ = p.stdin.Close()
 
 		exited := make(chan error, 1)
-		go func() { exited <- p.cmd.Wait() }()
+		go func() {
+			err := cmd.Wait()
+			p.killMu.Lock()
+			p.reaped = true
+			p.killMu.Unlock()
+			exited <- err
+		}()
+
+		timer := time.NewTimer(pinentryGrace)
+		defer timer.Stop()
 
 		select {
 		case p.err = <-exited:
-		case <-time.After(pinentryGrace):
-			_ = killPinentryProcess(p.cmd)
+		case <-timer.C:
+			_ = p.kill()
 			p.err = <-exited
 		}
 
@@ -324,28 +379,39 @@ func consentQuestion(req passkey.ConsentRequest) (string, error) {
 		user = displayName(req.UserDisplayName)
 	}
 
-	// The origins and the RP ID were validated. They contain nothing but
-	// the characters of a URL.
-	from := "Requested by " + req.Origin
-	if req.TopOrigin != "" {
-		from += ", embedded in " + req.TopOrigin
+	// Sanitize origins and RP ID defensively even though pkg/passkey validates
+	// them, so direct callers cannot inject control, NUL, or bidi characters
+	// into the Assuan SETDESC line.
+	rpID := sanitizeSingleLine(req.RPID)
+	origin := sanitizeSingleLine(req.Origin)
+	topOrigin := sanitizeSingleLine(req.TopOrigin)
+
+	from := "Requested by " + origin
+	if topOrigin != "" {
+		from += ", embedded in " + topOrigin
 	}
 
 	switch req.Operation {
 	case passkey.OperationRegister:
-		q := fmt.Sprintf("Create a passkey for %s at %s?", user, req.RPID)
+		q := fmt.Sprintf("Create a passkey for %s at %s?", user, rpID)
 		if req.Entry != "" {
-			q = fmt.Sprintf("Create another passkey for %s at %s? The account already has one in this entry.", user, req.RPID)
+			q = fmt.Sprintf("Create another passkey for %s at %s? The account already has one in this entry.", user, rpID)
 		}
 
 		return fmt.Sprintf("%s\n\nSave to: %s\n\n%s", q, strconv.Quote(req.Destination), from), nil
 	case passkey.OperationAuthenticate:
-		return fmt.Sprintf("Sign in to %s as %s?\n\nPasskey: %s\n%s", req.RPID, user, strconv.Quote(req.Entry), from), nil
+		return fmt.Sprintf("Sign in to %s as %s?\n\nPasskey: %s\n%s", rpID, user, strconv.Quote(req.Entry), from), nil
 	case passkey.OperationDisclose:
-		return fmt.Sprintf("A passkey for %s at %s is already stored in %s.\n\nTell the site about it?\n\n%s", user, req.RPID, strconv.Quote(req.Entry), from), nil
+		return fmt.Sprintf("A passkey for %s at %s is already stored in %s.\n\nTell the site about it?\n\n%s", user, rpID, strconv.Quote(req.Entry), from), nil
 	default:
 		return "", fmt.Errorf("unknown operation %s", req.Operation)
 	}
+}
+
+func sanitizeSingleLine(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || !unicode.IsPrint(r)
+	}), " ")
 }
 
 // displayName prepares a name chosen by a web site for being shown to the
@@ -353,9 +419,7 @@ func consentQuestion(req passkey.ConsentRequest) (string, error) {
 // name look like a part of the question, so the name is stripped of anything
 // but printable characters, shortened and quoted.
 func displayName(s string) string {
-	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r) || !unicode.IsPrint(r)
-	}), " ")
+	s = sanitizeSingleLine(s)
 
 	if r := []rune(s); len(r) > maxDisplayLen {
 		s = string(r[:maxDisplayLen]) + "…"
