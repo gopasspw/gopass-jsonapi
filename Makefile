@@ -124,7 +124,7 @@ codequality:
 	@which govulncheck > /dev/null; if [ $$? -ne 0 ]; then \
 		$(GO) install golang.org/x/vuln/cmd/govulncheck@v1.10.0; \
 	fi
-	@govulncheck ./... >/dev/null || exit 1
+	@govulncheck ./... || exit 1
 	@printf '%s\n' '$(OK)'
 
 gen:
