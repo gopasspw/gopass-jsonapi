@@ -4,27 +4,42 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/gopasspw/gopass/pkg/clipboard"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
-	"github.com/gopasspw/gopass/pkg/otp"
 	"github.com/gopasspw/gopass/pkg/passkey"
 	"github.com/gopasspw/gopass/pkg/pwgen"
 	potp "github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
 
-var (
-	sep     = "/"
-	nowFunc = time.Now
+const (
+	clipboardTimeoutSeconds = 30
+	maxRefDepth             = 10
+	maxTOTPPeriodSeconds    = 86400
+	minTOTPDigits           = 1
+	maxTOTPDigits           = 10
 )
+
+var nowFunc = time.Now
+
+// recipientScoper is an optional store interface for checking whether two
+// secret paths share the same mount and recipient file.
+type recipientScoper interface {
+	SameRecipientScope(ctx context.Context, a, b string) bool
+}
+
+// secretExister is an optional store interface for checking secret existence
+// without decrypting the secret.
+type secretExister interface {
+	Exists(ctx context.Context, name string) bool
+}
 
 // sendResponse unmarshals the payload twice. First into a generic struct to
 // determine the exact request type and then again into the proper request
@@ -57,7 +72,7 @@ func (api *API) sendResponse(ctx context.Context, buf []byte) error {
 	case "passkeyGet":
 		return api.respondPasskeyGet(ctx, buf)
 	default:
-		return fmt.Errorf("unknown message of type %s", msg.Type)
+		return fmt.Errorf("unknown message of type %q", msg.Type)
 	}
 }
 
@@ -65,6 +80,10 @@ func (api *API) respondHostQuery(ctx context.Context, msgBytes []byte) error {
 	var message queryHostMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
 	}
 
 	l, err := api.Store.List(ctx)
@@ -78,19 +97,24 @@ func (api *API) respondHostQuery(ctx context.Context, msgBytes []byte) error {
 	l = slices.DeleteFunc(slices.Clone(l), passkeys.IsPasskeyName)
 
 	choices := make([]string, 0, 10)
-
-	for !isPublicSuffix(message.Host) {
-		// only query for paths and files in the store fully matching the hostname.
-		reQuery := fmt.Sprintf("(^|.*/)%s($|/.*)", regexSafeLower(message.Host))
-		if err := searchAndAppendChoices(reQuery, l, &choices); err != nil {
-			return fmt.Errorf("failed to append search results: %w", err)
+	host, ok := normalizeHost(message.Host)
+	for ok && !isPublicSuffix(host) {
+		for _, value := range l {
+			if matchesHost(value, host) {
+				choices = append(choices, value)
+			}
 		}
 
 		if len(choices) > 0 {
 			break
-		} else {
-			message.Host = strings.SplitN(message.Host, ".", 2)[1]
 		}
+
+		_, parent, hasDot := strings.Cut(host, ".")
+		if !hasDot {
+			break
+		}
+
+		host = parent
 	}
 
 	return sendResponse(choices, api.Writer)
@@ -102,33 +126,24 @@ func (api *API) respondQuery(ctx context.Context, msgBytes []byte) error {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
 
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
 	l, err := api.Store.List(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to list store: %w", err)
 	}
 
+	query := strings.ToLower(message.Query)
 	choices := make([]string, 0, 10)
-	reQuery := fmt.Sprintf(".*%s.*", regexSafeLower(message.Query))
-	if err := searchAndAppendChoices(reQuery, l, &choices); err != nil {
-		return fmt.Errorf("failed to append search results: %w", err)
-	}
-
-	return sendResponse(choices, api.Writer)
-}
-
-func searchAndAppendChoices(reQuery string, list []string, choices *[]string) error {
-	re, err := regexp.Compile(reQuery)
-	if err != nil {
-		return fmt.Errorf("failed to compile regexp '%s': %w", reQuery, err)
-	}
-
-	for _, value := range list {
-		if re.MatchString(strings.ToLower(value)) {
-			*choices = append(*choices, value)
+	for _, value := range l {
+		if strings.Contains(strings.ToLower(value), query) {
+			choices = append(choices, value)
 		}
 	}
 
-	return nil
+	return sendResponse(choices, api.Writer)
 }
 
 func (api *API) respondGetLogin(ctx context.Context, msgBytes []byte) error {
@@ -137,12 +152,20 @@ func (api *API) respondGetLogin(ctx context.Context, msgBytes []byte) error {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
 
+	if err := validateSecretName(message.Entry); err != nil {
+		return err
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
 	sec, err := api.Store.Get(ctx, message.Entry, "latest")
 	if err != nil {
 		return fmt.Errorf("failed to get secret: %w", err)
 	}
 
-	pass, err := api.getPassword(ctx, sec)
+	pass, err := api.getPassword(ctx, message.Entry, sec)
 	if err != nil {
 		return fmt.Errorf("failed to read the password: %w", err)
 	}
@@ -159,6 +182,14 @@ func (api *API) respondGetData(ctx context.Context, msgBytes []byte) error {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
 
+	if err := validateSecretName(message.Entry); err != nil {
+		return err
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
 	sec, err := api.Store.Get(ctx, message.Entry, "latest")
 	if err != nil {
 		return fmt.Errorf("failed to get secret: %w", err)
@@ -167,8 +198,8 @@ func (api *API) respondGetData(ctx context.Context, msgBytes []byte) error {
 	keys := sec.Keys()
 	responseData := make(map[string]string, len(keys))
 	for _, k := range keys {
-		// we ignore the otpauth key
-		if k == "otpauth" {
+		// Never expose raw otpauth URIs directly in metadata responses.
+		if strings.EqualFold(k, "otpauth") {
 			continue
 		}
 		// The private key of a passkey never leaves the store. Passkeys are
@@ -177,31 +208,131 @@ func (api *API) respondGetData(ctx context.Context, msgBytes []byte) error {
 		if isPasskeyField(k) {
 			continue
 		}
+
 		v, ok := sec.Get(k)
 		if !ok {
 			continue
 		}
 		responseData[k] = v
 	}
-	two, err := otp.Calculate("_", sec)
-	if err == nil && two.Type() == "totp" {
-		token, _ := totp.GenerateCodeCustom(two.Secret(), nowFunc(), totp.ValidateOpts{
-			Period:    uint(two.Period()),
-			Skew:      1,
-			Digits:    potp.DigitsSix,
-			Algorithm: potp.AlgorithmSHA1,
-		})
-		if err != nil {
-			debug.Log("Failed to compute OTP token: %s", err)
+
+	if token := computeCurrentTOTP(sec); token != "" {
+		responseData["current_totp"] = token
+	}
+
+	return sendResponse(responseData, api.Writer)
+}
+
+// extractTOTPKey extracts an explicit TOTP key from otpauth/totp metadata
+// fields or otpauth:// URIs in the secret body or password line. It never
+// falls back to treating an arbitrary password as a raw Base32 TOTP seed.
+func extractTOTPKey(sec gopass.Secret) (*potp.Key, bool) {
+	if uri, ok := findOTPAuthURI(sec); ok {
+		key, err := potp.NewKeyFromURL(uri)
+		if err != nil || key == nil || key.Type() != "totp" {
+			return nil, false
 		}
-		if token != "" {
-			responseData["current_totp"] = token
+
+		return key, true
+	}
+
+	if val, ok := findFieldFold(sec, "totp"); ok && val != "" {
+		if strings.HasPrefix(val, "otpauth://") {
+			key, err := potp.NewKeyFromURL(val)
+			if err != nil || key == nil || key.Type() != "totp" {
+				return nil, false
+			}
+
+			return key, true
+		}
+
+		u := url.URL{
+			Scheme: "otpauth",
+			Host:   "totp",
+			Path:   "/new",
+			RawQuery: url.Values{
+				"secret": {val},
+				"issuer": {"gopass"},
+			}.Encode(),
+		}
+		key, err := potp.NewKeyFromURL(u.String())
+		if err != nil || key == nil || key.Type() != "totp" {
+			return nil, false
+		}
+
+		return key, true
+	}
+
+	return nil, false
+}
+
+func findFieldFold(sec gopass.Secret, name string) (string, bool) {
+	for _, k := range sec.Keys() {
+		if strings.EqualFold(k, name) {
+			return sec.Get(k)
 		}
 	}
 
-	converted := convertMixedMapInterfaces(interface{}(responseData))
+	return "", false
+}
 
-	return sendResponse(converted, api.Writer)
+func findOTPAuthURI(sec gopass.Secret) (string, bool) {
+	if uri, ok := findFieldFold(sec, "otpauth"); ok && uri != "" {
+		if strings.HasPrefix(uri, "//") {
+			uri = "otpauth:" + uri
+		}
+
+		return uri, true
+	}
+
+	if pw := sec.Password(); strings.HasPrefix(pw, "otpauth://") {
+		return pw, true
+	}
+
+	for line := range strings.SplitSeq(sec.Body(), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "otpauth://") {
+			return trimmed, true
+		}
+	}
+
+	return "", false
+}
+
+func computeCurrentTOTP(sec gopass.Secret) string {
+	two, ok := extractTOTPKey(sec)
+	if !ok {
+		return ""
+	}
+
+	period := two.Period()
+	if period == 0 || period > maxTOTPPeriodSeconds {
+		debug.Log("Skipping OTP token generation: period %d out of bounds", period)
+
+		return ""
+	}
+
+	digits := two.Digits()
+	if digits < minTOTPDigits || digits > maxTOTPDigits {
+		debug.Log("Skipping OTP token generation: digits %d out of bounds", digits)
+
+		return ""
+	}
+
+	token, genErr := totp.GenerateCodeCustom(two.Secret(), nowFunc(), totp.ValidateOpts{
+		Period:    uint(period), //nolint:gosec // bounded to [1, maxTOTPPeriodSeconds] above
+		Skew:      1,
+		Digits:    digits,
+		Algorithm: two.Algorithm(),
+	})
+	if genErr != nil {
+		// Never log genErr directly because OTP errors may embed raw seeds/URLs.
+		debug.Log("Failed to compute OTP token")
+
+		return ""
+	}
+
+	return token
 }
 
 func (api *API) getUsername(name string, sec gopass.Secret) string {
@@ -214,32 +345,67 @@ func (api *API) getUsername(name string, sec gopass.Secret) string {
 
 	// if no meta-data was found return the name of the secret itself
 	// as the username, e.g. providers/amazon.com/foobar -> foobar
-	if strings.Contains(name, sep) {
+	if strings.Contains(name, "/") {
 		return path.Base(name)
 	}
 
 	return ""
 }
 
-func (api *API) getPassword(ctx context.Context, sec gopass.Secret) (string, error) {
-	return api.getPasswordWithDepthCounter(ctx, sec, 0)
+func (api *API) getPassword(ctx context.Context, name string, sec gopass.Secret) (string, error) {
+	visited := make(map[string]struct{}, maxRefDepth)
+	if name != "" {
+		visited[name] = struct{}{}
+	}
+
+	return api.getPasswordWithDepthCounter(ctx, name, sec, 0, visited)
 }
 
-func (api *API) getPasswordWithDepthCounter(ctx context.Context, sec gopass.Secret, depth int) (string, error) {
-	if depth >= 10 {
-		return "", fmt.Errorf("failed to follow secret refrencing, it is too depth")
+func (api *API) getPasswordWithDepthCounter(ctx context.Context, from string, sec gopass.Secret, depth int, visited map[string]struct{}) (string, error) {
+	if depth >= maxRefDepth {
+		return "", fmt.Errorf("failed to follow secret reference: maximum recursion depth exceeded")
 	}
 
-	if ref, ok := sec.Ref(); ok {
-		sec, err := api.Store.Get(ctx, ref, "latest")
-		if err != nil {
-			return "", fmt.Errorf("failed to get secret: %w", err)
+	ref, ok := sec.Ref()
+	if !ok {
+		return sec.Password(), nil
+	}
+
+	if err := validateSecretName(ref); err != nil {
+		return "", fmt.Errorf("invalid secret reference: %w", err)
+	}
+
+	if _, seen := visited[ref]; seen {
+		return "", fmt.Errorf("failed to follow secret reference: circular reference detected")
+	}
+
+	if from != "" {
+		if scoper, ok := api.Store.(recipientScoper); ok && !scoper.SameRecipientScope(ctx, from, ref) {
+			return "", fmt.Errorf("refusing to follow secret reference across different recipient scopes")
 		}
-
-		return api.getPasswordWithDepthCounter(ctx, sec, depth+1)
 	}
 
-	return sec.Password(), nil
+	visited[ref] = struct{}{}
+
+	refSec, err := api.Store.Get(ctx, ref, "latest")
+	if err != nil {
+		return "", fmt.Errorf("failed to get secret: %w", err)
+	}
+
+	return api.getPasswordWithDepthCounter(ctx, ref, refSec, depth+1, visited)
+}
+
+func (api *API) secretExists(ctx context.Context, name string) (bool, error) {
+	if exister, ok := api.Store.(secretExister); ok {
+		return exister.Exists(ctx, name), nil
+	}
+
+	names, err := api.Store.List(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to list store: %w", err)
+	}
+
+	return slices.Contains(names, name), nil
 }
 
 func (api *API) respondCreateEntry(ctx context.Context, msgBytes []byte) error {
@@ -248,19 +414,44 @@ func (api *API) respondCreateEntry(ctx context.Context, msgBytes []byte) error {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
 
-	if _, err := api.Store.Get(ctx, message.Name, "latest"); err == nil {
+	if err := validateSecretName(message.Name); err != nil {
+		return err
+	}
+
+	if strings.ContainsAny(message.Login, "\r\n") {
+		return fmt.Errorf("invalid login: must not contain newlines")
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
+	exists, err := api.secretExists(ctx, message.Name)
+	if err != nil {
+		return err
+	}
+
+	if exists {
 		return fmt.Errorf("secret %s already exists", message.Name)
 	}
 
 	if message.Generate {
+		if message.PasswordLength < 0 || message.PasswordLength > maxGeneratedPasswordLength {
+			return fmt.Errorf("invalid password length: must be between 0 and %d", maxGeneratedPasswordLength)
+		}
 		message.Password = pwgen.GeneratePassword(message.PasswordLength, message.UseSymbols)
+	} else if strings.ContainsAny(message.Password, "\r\n") {
+		return fmt.Errorf("invalid password: must not contain newlines")
 	}
 
 	sec := secrets.New()
 	sec.SetPassword(message.Password)
 	if len(message.Login) > 0 {
-		_ = sec.Set("user", message.Login)
+		if err := sec.Set("user", message.Login); err != nil {
+			return fmt.Errorf("failed to set user field: %w", err)
+		}
 	}
+
 	if err := api.Store.Set(ctx, message.Name, sec); err != nil {
 		return fmt.Errorf("failed to store secret: %w", err)
 	}
@@ -281,7 +472,7 @@ func (api *API) respondGetVersion() error {
 }
 
 func (api *API) respondCopyToClipboard(ctx context.Context, msgBytes []byte) error {
-	var message copyToClipboard
+	var message copyToClipboardMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
 		return fmt.Errorf("failed to unmarshal JSON message: %w", err)
 	}
@@ -290,26 +481,29 @@ func (api *API) respondCopyToClipboard(ctx context.Context, msgBytes []byte) err
 		return fmt.Errorf("passkeys can not be copied")
 	}
 
+	if err := validateSecretName(message.Entry); err != nil {
+		return err
+	}
+
+	if err := api.requireStore(); err != nil {
+		return err
+	}
+
 	sec, err := api.Store.Get(ctx, message.Entry, "latest")
 	if err != nil {
 		return fmt.Errorf("failed to get secret: %w", err)
 	}
 
-	var val string
-	if message.Key == "" {
-		val, err = api.getPassword(ctx, sec)
-		if err != nil {
-			return fmt.Errorf("failed to read the password: %w", err)
-		}
-	} else {
-		val, _ = sec.Get(message.Key)
+	val, err := api.lookupClipboardValue(ctx, message.Entry, message.Key, sec)
+	if err != nil {
+		return err
 	}
 
 	if val == "" {
 		return fmt.Errorf("entry not found")
 	}
 
-	if err := clipboard.CopyTo(ctx, message.Entry, []byte(val), 30); err != nil {
+	if err := api.copyToClipboard(ctx, message.Entry, []byte(val), clipboardTimeoutSeconds); err != nil {
 		return fmt.Errorf("failed to copy to clipboard: %w", err)
 	}
 
@@ -318,17 +512,31 @@ func (api *API) respondCopyToClipboard(ctx context.Context, msgBytes []byte) err
 	}, api.Writer)
 }
 
-// isPasskeyField reports whether a key or YAML path addresses a passkey entry.
-func isPasskeyField(key string) bool {
-	k := strings.TrimSpace(key)
-	k = strings.TrimPrefix(k, "$")
-	k = strings.TrimPrefix(k, ".")
-	if head, _, found := strings.Cut(k, "."); found {
-		k = head
-	}
-	if head, _, found := strings.Cut(k, "["); found {
-		k = head
+func (api *API) lookupClipboardValue(ctx context.Context, entry, key string, sec gopass.Secret) (string, error) {
+	if key == "" {
+		val, err := api.getPassword(ctx, entry, sec)
+		if err != nil {
+			return "", fmt.Errorf("failed to read the password: %w", err)
+		}
+
+		return val, nil
 	}
 
-	return strings.EqualFold(k, passkey.SecretKey)
+	// Direct top-level keys match map entries without invoking yamlpath.
+	if slices.Contains(sec.Keys(), key) {
+		val, _ := sec.Get(key)
+
+		return val, nil
+	}
+
+	// Only permit plain dot-separated nested YAML paths; reject yamlpath root
+	// dumps ("."/"/"), backslash escapes, quote wrappers, and key-search
+	// operators ("[.%...]") that could bypass passkey filtering or panic.
+	if !isSafeNestedKeyPath(key) {
+		return "", fmt.Errorf("invalid key")
+	}
+
+	val, _ := sec.Get(key)
+
+	return val, nil
 }

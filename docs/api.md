@@ -55,6 +55,8 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 
 ### `getLogin`
 
+Returns the username and password for an entry. If the password is a `gopass://` reference, `gopass-jsonapi` follows it only within the same mount/recipient scope and up to a maximum depth of 10.
+
 #### Request
 
 ```json
@@ -64,7 +66,7 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 }
 ```
 
-#### Response:
+#### Response
 
 ```json
 {
@@ -75,6 +77,8 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 
 ### `getData`
 
+Returns secret metadata fields excluding `otpauth` and `passkey` (case-insensitive). If an explicit TOTP field or `otpauth://` URI is present, `current_totp` is computed using the secret's configured period, digits, and algorithm.
+
 #### Request
 
 ```json
@@ -84,7 +88,7 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 }
 ```
 
-#### Response:
+#### Response
 
 ```json
 {
@@ -94,11 +98,14 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 
 ### `create`
 
+Creates a new secret. Refuses to overwrite an existing secret (even if it cannot currently be decrypted), rejects newlines in `login` or `password`, and caps generated password `length` at `1024`.
+
 #### Request
 
 ```json
 {
    "type": "create",
+   "entry_name": "somewhere/new/entry",
    "login": "myusername",
    "password": "",
    "length": 12,
@@ -107,12 +114,57 @@ Similar to `query` but cuts hostnames and subdomains from the left side until th
 }
 ```
 
-#### Response:
+#### Response
 
 ```json
 {
    "username": "myusername",
    "password": "5^dX9j1\"b5^q"
+}
+```
+
+### `copyToClipboard`
+
+Copies the password (when `key` is omitted or empty) or a metadata field to the system clipboard and automatically clears it after 30 seconds. Refuses to copy `passkey` fields or unsafe YAML path expressions.
+
+#### Request
+
+```json
+{
+   "type": "copyToClipboard",
+   "entry": "somewhere/else/secretsauce",
+   "key": "login"
+}
+```
+
+#### Response
+
+```json
+{
+   "status": "ok"
+}
+```
+
+### `getVersion`
+
+Returns the version of `gopass-jsonapi`.
+
+#### Request
+
+```json
+{
+   "type": "getVersion"
+}
+```
+
+#### Response
+
+```json
+{
+   "version": "1.17.8",
+   "major": 1,
+   "minor": 17,
+   "patch": 8
 }
 ```
 

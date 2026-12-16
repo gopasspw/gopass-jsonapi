@@ -92,4 +92,18 @@ func TestReadRequest(t *testing.T) {
 	assert.Contains(t, err.Error(), "4294967295")
 	assert.Contains(t, err.Error(), "too large")
 	assert.Nil(t, got)
+
+	// A large (>64 KiB) valid message arrives completely via the bounded reader path.
+	largeMsg := `{"type":"query","query":"` + strings.Repeat("y", eagerAllocLimit+1024) + `"}`
+	largeFramed := []byte(writeMessageWithLength(largeMsg))
+	got, err = readRequest(bytes.NewReader(largeFramed))
+	require.NoError(t, err)
+	assert.Equal(t, largeMsg, string(got))
+
+	// A truncated frame claiming the max allowed size fails quickly without
+	// allocating the full claimed payload.
+	truncHeader := []byte(writeMessageWithLength(strings.Repeat("z", maxMessageSize)))[:8]
+	got, err = readRequest(bytes.NewReader(truncHeader))
+	require.ErrorContains(t, err, "incomplete message read")
+	assert.Nil(t, got)
 }
