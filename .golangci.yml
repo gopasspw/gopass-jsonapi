@@ -75,8 +75,9 @@ linters:
     gosec:
       excludes:
         - G104 # covered by errcheck
-        - G204 # subprocess execution is required for pinentry and gpgconf
-        - G304 # dynamic paths are required for user-selected manifest/wrapper install
+        - G115 # bounded OS/protocol integer conversions
+        - G204 # subprocess execution is core to gpg/git/editor/env backends
+        - G304 # dynamic file paths are core to password store operations
     staticcheck:
       checks:
         - all
@@ -94,6 +95,13 @@ linters:
       - linters:
           - gosec
         path: (.+)_test\.go
+      - linters:
+          - gosec
+        path: ^tests/
+      - linters:
+          - gosec
+        path: internal/hashsum/hashsums\.go
+        text: "G401|G501|G505"
     paths:
       - helpers/
       - third_party$

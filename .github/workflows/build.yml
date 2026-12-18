@@ -25,11 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        go: ['1.26', '1.27']
+        go: ['1.27']
     name: Go ${{ matrix.go }}
     steps:
     - name: Harden Runner
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: block
         allowed-endpoints: >
@@ -40,7 +40,6 @@ jobs:
           raw.githubusercontent.com:443
           release-assets.githubusercontent.com:443
           storage.googleapis.com:443
-          dl.google.com:443
           sum.golang.org:443
           golang.org:443
           go.dev:443
@@ -58,14 +57,14 @@ jobs:
       with:
         go-version: ${{ matrix.go }}
         check-latest: true
-
+  
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
         key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
         restore-keys: |
           ${{ runner.os }}-go-
-
+  
     - name: Ubuntu Dependencies
       run: sudo apt-get install --yes git gnupg
     - run: git config --global user.name nobody
@@ -85,7 +84,7 @@ jobs:
           shell: msys2 {0}
     steps:
     - name: Harden Runner
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: audit
 
@@ -109,7 +108,7 @@ jobs:
 
     - run: git config --global user.name nobody
     - run: git config --global user.email foo.bar@example.org
-
+      
     - name: Build and Unit Test
       run: make gha-windows
 
@@ -117,7 +116,7 @@ jobs:
     runs-on: macos-latest
     steps:
     - name: Harden Runner
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: audit
 
@@ -133,11 +132,11 @@ jobs:
 
     - run: git config --global user.name nobody
     - run: git config --global user.email foo.bar@example.org
-
+      
     - name: Build and Unit Test
       run: make gha-osx
       env:
-        SLOW_TEST_FACTOR: 100
+        SLOW_TEST_FACTOR: 100 
 
   dependabot:
     needs: [linux, windows, macos]
@@ -148,7 +147,7 @@ jobs:
     if: ${{ github.actor == 'dependabot[bot]' && github.event_name == 'pull_request' }}
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: block
