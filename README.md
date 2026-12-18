@@ -22,7 +22,7 @@ The binary for v1.10 and v1.11 can be downloaded and unpacked from
 You need to manually download the `gopass-jsonapi` binary from [GitHub Releases](https://github.com/gopasspw/gopass-jsonapi/releases),
 until it is available in popular package managers.
 
-Alternatively you can compile it yourself if you have Go 1.26 (or greater) installed:
+Alternatively you can compile it yourself if you have Go 1.27 (or greater) installed:
 
 ```bash
 git clone https://github.com/gopasspw/gopass-jsonapi.git
@@ -79,6 +79,45 @@ gopass-jsonapi configure --print
 # Specify browser and wrapper path
 gopass-jsonapi configure --browser chrome --path /home/user/.local/
 ```
+
+## Age agent
+
+When your password store uses the `age` crypto backend, decryption inside the
+browser needs the gopass age agent: there is no terminal to answer identity
+passphrase prompts. Enable it with (the agent is off by default):
+
+```bash
+gopass config age.agent-enabled true
+```
+
+gopass-jsonapi then starts the agent automatically on first use by re-executing
+itself (`gopass-jsonapi age agent start`, a hidden command). Starting the agent
+does not need the `gopass` binary to be installed. Managing a running agent
+(`stop`, `status`, `lock`, `unlock`) is done with the `gopass age agent`
+subcommands of the gopass CLI, which talk to the same socket; without the
+gopass CLI, stopping the agent means killing the `gopass-jsonapi age agent
+start` process.
+
+Alternatively you can run the agent as a user service so cached passphrases
+outlive browser sessions, e.g. with systemd:
+
+```ini
+# ~/.config/systemd/user/gopass-age-agent.service
+[Unit]
+Description=gopass age agent
+
+[Service]
+ExecStart=%h/.local/bin/gopass-jsonapi age agent start
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Note that, like ssh-agent, the agent holds your unlocked age identities in
+memory and any process running as your user can ask it to decrypt while it is
+unlocked. Use `gopass age agent lock` when you want to clear them, and consider
+setting `age.agent-timeout` to auto-lock after idle time.
 
 ## How user name is determined
 

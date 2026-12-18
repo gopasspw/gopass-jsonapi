@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass-jsonapi/internal/jsonapi/manifest"
+	"github.com/gopasspw/gopass/pkg/ageagent"
 	"github.com/urfave/cli/v3"
 )
 
@@ -32,6 +33,8 @@ func run(ctx context.Context, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, shutdownSignals...)
 	defer stop()
 
+	// The age backend re-executes this binary as "age agent start" on demand.
+	ctx = ageagent.WithSelfLauncher(ctx)
 	ja := newCLI()
 	app := buildApp(ja, args)
 
@@ -63,6 +66,26 @@ func buildApp(ja *jsonapiCLI, args []string) *cli.Command {
 				Description: "Gopass-jsonapi is started in listen mode from browser plugins using a wrapper specified in native messaging host manifests",
 				Hidden:      true,
 				Action:      ja.listen,
+			},
+			{
+				Name:   "age",
+				Hidden: true,
+				Commands: []*cli.Command{
+					{
+						Name:   "agent",
+						Hidden: true,
+						Commands: []*cli.Command{
+							{
+								Name:   "start",
+								Usage:  "Start the age agent in the foreground",
+								Hidden: true,
+								Action: func(ctx context.Context, _ *cli.Command) error {
+									return ja.serveAgent(ctx)
+								},
+							},
+						},
+					},
+				},
 			},
 			{
 				Name:        "unclip",
