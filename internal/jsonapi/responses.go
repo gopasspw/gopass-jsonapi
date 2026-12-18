@@ -76,6 +76,24 @@ func (api *API) sendResponse(ctx context.Context, buf []byte) error {
 	}
 }
 
+// Password suggestions must omit passkey paths even when WebAuthn discovery
+// outside the configured prefix is disabled (the default since gopass 1.18).
+func isPasskeyPath(name, prefix string) bool {
+	dir, account, ok := strings.CutLast(name, "/")
+	if !ok || account == "" {
+		return false
+	}
+
+	parent, rpID, ok := strings.CutLast(dir, "/")
+	if !ok || rpID == "" {
+		return false
+	}
+
+	_, folder := path.Split(parent)
+
+	return strings.EqualFold(parent, prefix) || strings.EqualFold(folder, passkey.Folder)
+}
+
 func (api *API) respondHostQuery(ctx context.Context, msgBytes []byte) error {
 	var message queryHostMessage
 	if err := json.Unmarshal(msgBytes, &message); err != nil {
@@ -93,8 +111,10 @@ func (api *API) respondHostQuery(ctx context.Context, msgBytes []byte) error {
 
 	// Passkey entries normally have no password. Filter them before
 	// deciding whether to try the parent domain for password suggestions.
-	passkeys := passkey.NewStore(ctx, api.Store)
-	l = slices.DeleteFunc(slices.Clone(l), passkeys.IsPasskeyName)
+	prefix := passkey.NewStore(ctx, api.Store).Prefix()
+	l = slices.DeleteFunc(slices.Clone(l), func(name string) bool {
+		return isPasskeyPath(name, prefix)
+	})
 
 	choices := make([]string, 0, 10)
 	host, ok := normalizeHost(message.Host)
