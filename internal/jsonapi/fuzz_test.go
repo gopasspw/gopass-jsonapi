@@ -37,6 +37,25 @@ func FuzzValidateSecretName(f *testing.F) {
 	})
 }
 
+func FuzzIsPasskeyPath(f *testing.F) {
+	f.Add("passkeys/example.com/alice")
+	f.Add("team/Passkeys/example.com/bob")
+	f.Add("custom/keys/example.com/alice")
+	f.Add("websites/example.com/password")
+	f.Add("passkeys/example.com/")
+	f.Add("team/passkeys//bob")
+
+	f.Fuzz(func(t *testing.T, name string) {
+		parts := strings.Split(name, "/")
+		n := len(parts)
+		want := n >= 3 && parts[n-1] != "" && parts[n-2] != "" &&
+			(strings.EqualFold(parts[n-3], "passkeys") || strings.EqualFold(strings.Join(parts[:n-2], "/"), "custom/keys"))
+		if isPasskeyPath(name, "custom/keys") != want {
+			t.Fatalf("unexpected passkey path classification for %q: want %t", name, want)
+		}
+	})
+}
+
 func FuzzIsPasskeyField(f *testing.F) {
 	f.Add("passkey")
 	f.Add("/passkey")
