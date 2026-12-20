@@ -10,6 +10,7 @@ import (
 
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass-jsonapi/internal/jsonapi"
+	"github.com/gopasspw/gopass/pkg/ageagent"
 	"github.com/gopasspw/gopass/pkg/clipboard"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/api"
@@ -17,12 +18,13 @@ import (
 )
 
 type jsonapiCLI struct {
-	gp        gopass.Store
-	newStore  func(context.Context) (gopass.Store, error)
-	stdin     io.Reader
-	stdout    io.Writer
-	stderr    io.Writer
-	clearClip func(ctx context.Context, name, checksum string, force bool) error
+	gp         gopass.Store
+	newStore   func(context.Context) (gopass.Store, error)
+	stdin      io.Reader
+	stdout     io.Writer
+	stderr     io.Writer
+	clearClip  func(ctx context.Context, name, checksum string, force bool) error
+	serveAgent func(context.Context) error
 }
 
 func newCLI() *jsonapiCLI {
@@ -30,10 +32,11 @@ func newCLI() *jsonapiCLI {
 		newStore: func(ctx context.Context) (gopass.Store, error) {
 			return api.New(ctx)
 		},
-		stdin:     os.Stdin,
-		stdout:    os.Stdout,
-		stderr:    os.Stderr,
-		clearClip: clipboard.Clear,
+		stdin:      os.Stdin,
+		stdout:     os.Stdout,
+		stderr:     os.Stderr,
+		clearClip:  clipboard.Clear,
+		serveAgent: ageagent.Serve,
 	}
 }
 
