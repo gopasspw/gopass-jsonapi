@@ -1,3 +1,7 @@
+## 1.18.2
+
+- Bump dependencies to gopass release v1.18.2
+
 ## Unreleased
 
 - Self-host the gopass age agent: auto-start it when the age backend needs it and add a hidden `age agent start` command
